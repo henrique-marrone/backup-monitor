@@ -9,9 +9,22 @@ services:
 
     environment:
       DATABASE_URL: sqlite:////data/backup_monitor.db
+      WORKER_URL: http://worker:8001
 
     volumes:
       - backup_data:/data
+
+    depends_on:
+      - worker
+
+    restart: unless-stopped
+
+  worker:
+    build: ./worker
+    container_name: backup-monitor-worker
+
+    ports:
+      - "8001:8001"
 
     restart: unless-stopped
 
