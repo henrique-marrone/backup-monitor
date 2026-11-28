@@ -1,0 +1,19 @@
+services:
+
+  api:
+    build: ./api
+    container_name: backup-monitor-api
+
+    ports:
+      - "8000:8000"
+
+    environment:
+      DATABASE_URL: sqlite:////data/backup_monitor.db
+
+    volumes:
+      - backup_data:/data
+
+    restart: unless-stopped
+
+volumes:
+  backup_data:
