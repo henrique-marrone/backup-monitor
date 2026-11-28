@@ -1,7 +1,24 @@
 services:
 
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: /api
+
+    container_name: backup-monitor-frontend
+
+    ports:
+      - "3000:80"
+
+    depends_on:
+      - api
+
+    restart: unless-stopped
+
   api:
     build: ./api
+
     container_name: backup-monitor-api
 
     ports:
@@ -21,6 +38,7 @@ services:
 
   worker:
     build: ./worker
+
     container_name: backup-monitor-worker
 
     ports:
