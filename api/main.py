@@ -1,3 +1,9 @@
+import os
+import httpx
+
+from datetime import datetime
+from typing import Literal
+from pydantic import BaseModel
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Depends, HTTPException, Response
@@ -12,6 +18,17 @@ from schemas import (
     BackupJobResponse
 )
 
+WORKER_URL = os.getenv(
+    "WORKER_URL",
+    "http://localhost:8001"
+)
+
+
+class MonitorRequest(BaseModel):
+    mode: Literal[
+        "sequential",
+        "concurrent"
+    ] = "concurrent"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -155,3 +172,169 @@ def delete_backup(
     db.commit()
 
     return Response(status_code=204)
+
+@app.post("/monitor")
+def monitor_backups(
+    request: MonitorRequest,
+    db: Session = Depends(get_db)
+):
+    backups = db.query(BackupJob).all()
+
+    if not backups:
+        raise HTTPException(
+            status_code=400,
+            detail="No backup jobs registered"
+        )
+
+    payload = {
+        "backups": [
+            {
+                "id": backup.id,
+                "name": backup.name
+            }
+            for backup in backups
+        ],
+        "mode": request.mode
+    }
+
+    try:
+        response = httpx.post(
+            f"{WORKER_URL}/process",
+            json=payload,
+            timeout=120.0
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="Worker processing timeout"
+        )
+
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=503,
+            detail="Worker service unavailable"
+        )
+
+    for result in data["results"]:
+
+        backup = db.get(
+            BackupJob,
+            result["id"]
+        )
+
+        if backup:
+            backup.status = result["status"]
+
+            backup.last_execution = datetime.fromisoformat(
+                result["last_execution"]
+            )
+
+    db.commit()
+
+    return data
+
+@app.get("/dashboard")
+def dashboard(db: Session = Depends(get_db)):
+
+    backups = db.query(BackupJob).all()
+
+    total = len(backups)
+
+    success = sum(
+        1 for backup in backups
+        if backup.status == "Success"
+    )
+
+    failed = sum(
+        1 for backup in backups
+        if backup.status == "Failed"
+    )
+
+    warning = sum(
+        1 for backup in backups
+        if backup.status == "Warning"
+    )
+
+    running = sum(
+        1 for backup in backups
+        if backup.status == "Running"
+    )
+
+    pending = sum(
+        1 for backup in backups
+        if backup.status == "Pending"
+    )
+
+    success_rate = round(
+        (success / total) * 100, 2
+    ) if total > 0 else 0
+
+    return {
+        "total": total,
+        "success": success,
+        "failed": failed,
+        "warning": warning,
+        "running": running,
+        "pending": pending,
+        "success_rate": success_rate
+    }
+
+@app.post("/seed")
+def seed_backups(db: Session = Depends(get_db)):
+
+    examples = [
+        {
+            "name": "Backup Oracle Database",
+            "client": "Alpha Corporation",
+            "server": "SRV-ORA01",
+            "backup_type": "Full"
+        },
+        {
+            "name": "Backup File Server",
+            "client": "Tech Solutions",
+            "server": "SRV-FILE01",
+            "backup_type": "Incremental"
+        },
+        {
+            "name": "Backup VMware",
+            "client": "Global Systems",
+            "server": "ESXI-01",
+            "backup_type": "Full"
+        },
+        {
+            "name": "Backup Active Directory",
+            "client": "Digital Group",
+            "server": "SRV-AD01",
+            "backup_type": "Differential"
+        },
+        {
+            "name": "Backup SQL Server",
+            "client": "Cloud Services",
+            "server": "SRV-SQL01",
+            "backup_type": "Incremental"
+        }
+    ]
+
+    created = 0
+
+    for example in examples:
+
+        existing = db.query(BackupJob).filter(
+            BackupJob.name == example["name"]
+        ).first()
+
+        if not existing:
+            db.add(BackupJob(**example))
+            created += 1
+
+    db.commit()
+
+    return {
+        "message": "Demo data initialized",
+        "created": created
+    }
